@@ -1,0 +1,411 @@
+---
+title: "Binomial Confidence Interval Simulation and Rare Disease Mortality Analysis"
+author: "Junjie Cai"
+date: "December 2026"
+output:
+  pdf_document:
+    latex_engine: pdflatex
+    highlight: tango
+    fig_caption: true
+geometry: margin=1in
+fontsize: 11pt
+header-includes:
+  - \usepackage{float}
+---
+
+```{r setup, include=FALSE}
+# Configure global chunk options to display code cleanly while suppressing
+# startup messages and warnings from appearing in the knitted report.
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  fig.pos = "H",
+  fig.width = 7.2,
+  fig.height = 4.2
+)
+
+# Load Hmisc before tidyverse so dplyr::summarize() is not masked by Hmisc.
+library(Hmisc)
+library(tidyverse)
+library(gt)
+```
+
+# Part 1: Simulation Study
+
+In studies of rare diseases, choosing an appropriate 95% confidence interval (CI)
+for a binomial mortality proportion ($\theta$) requires balancing empirical
+coverage probability (target: $0.95$) against average interval width. Below, we
+evaluate three 95% CI estimators---Asymptotic (Wald), Wilson, and Exact
+(Clopper--Pearson)---across four sample sizes ($n \in \{10, 20, 40, 100\}$) and
+two true mortality proportions ($\theta \in \{0.05, 0.15\}$), using 10,000
+simulated datasets per condition.
+
+## Simulation Function and Execution
+
+```{r simulation-function}
+# Define a reusable simulation function that draws binomial counts for a given
+# sample size and true proportion, computes all three 95% CIs via
+# Hmisc::binconf(), and returns empirical coverage probability and mean width.
+simulate_ci_performance <- function(sample_size,
+                                    true_prop,
+                                    n_sims = 10000L,
+                                    alpha = 0.05) {
+  # Simulate n_sims independent death counts from Binomial(sample_size, theta).
+  deaths <- rbinom(n = n_sims, size = sample_size, prob = true_prop)
+
+  # Evaluate each CI method using a named vector for clean labeling downstream.
+  methods <- c(
+    "Asymptotic" = "asymptotic",
+    "Wilson" = "wilson",
+    "Exact" = "exact"
+  )
+
+  # Map over the three methods so binconf() can process the full vector of
+  # simulated counts cleanly without triggering the vector warning for "all".
+  purrr::imap(methods, function(binconf_method, method_label) {
+    ci_mat <- Hmisc::binconf(
+      x = deaths,
+      n = rep(sample_size, n_sims),
+      alpha = alpha,
+      method = binconf_method
+    )
+
+    # Coverage holds when the true parameter falls inside [Lower, Upper].
+    is_covered <- ci_mat[, "Lower"] <= true_prop &
+      true_prop <= ci_mat[, "Upper"]
+    ci_widths <- ci_mat[, "Upper"] - ci_mat[, "Lower"]
+
+    tibble::tibble(
+      sample_size = sample_size,
+      true_prop = true_prop,
+      method = method_label,
+      coverage = mean(is_covered),
+      avg_width = mean(ci_widths)
+    )
+  }) |>
+    purrr::list_rbind()
+}
+```
+
+```{r run-simulation}
+# Set a fixed random seed so all Monte Carlo results are fully reproducible.
+set.seed(20261203)
+
+# Construct the factorial grid of all 8 (sample_size, true_prop) conditions.
+condition_grid <- tidyr::expand_grid(
+  sample_size = c(10L, 20L, 40L, 100L),
+  true_prop = c(0.05, 0.15)
+)
+
+# Run 10,000 simulations per condition and standardize factor ordering.
+sim_results <- purrr::pmap(condition_grid, simulate_ci_performance) |>
+  purrr::list_rbind() |>
+  mutate(
+    method = factor(method, levels = c("Asymptotic", "Wilson", "Exact")),
+    theta_label = factor(
+      paste0("True Proportion = ", sprintf("%.2f", true_prop)),
+      levels = c("True Proportion = 0.05", "True Proportion = 0.15")
+    )
+  )
+
+# Extract the lowest Asymptotic coverage for inline reference in Part 2.
+asymp_min_cov <- sim_results |>
+  filter(method == "Asymptotic") |>
+  pull(coverage) |>
+  min()
+```
+
+## Summary Tables
+
+```{r table-coverage}
+# Reshape coverage estimates so the three CI methods appear side by side for
+# each combination of true mortality proportion and sample size.
+coverage_table_data <- sim_results |>
+  select(theta_label, sample_size, method, coverage) |>
+  pivot_wider(names_from = method, values_from = coverage) |>
+  arrange(theta_label, sample_size)
+
+# Format the coverage probability table with gt() on a single page.
+coverage_table_data |>
+  gt(groupname_col = "theta_label") |>
+  tab_header(
+    title = "Empirical Coverage of 95% Binomial Confidence Intervals",
+    subtitle = paste(
+      "Based on 10,000 simulated datasets per condition",
+      "(nominal = 0.950)"
+    )
+  ) |>
+  cols_label(
+    sample_size = "Sample Size (n)"
+  ) |>
+  tab_spanner(
+    label = "Confidence Interval Method",
+    columns = c(Asymptotic, Wilson, Exact)
+  ) |>
+  fmt_integer(columns = sample_size) |>
+  fmt_number(columns = c(Asymptotic, Wilson, Exact), decimals = 3) |>
+  cols_align(align = "center", columns = everything()) |>
+  tab_source_note(
+    source_note = paste(
+      "Coverage is the proportion of simulated intervals",
+      "containing theta."
+    )
+  ) |>
+  tab_options(
+    latex.use_longtable = FALSE,
+    latex.tbl.pos = "H"
+  )
+```
+
+```{r table-width}
+# Reshape average CI width estimates into the same layout for direct comparison.
+width_table_data <- sim_results |>
+  select(theta_label, sample_size, method, avg_width) |>
+  pivot_wider(names_from = method, values_from = avg_width) |>
+  arrange(theta_label, sample_size)
+
+# Format the average width table with gt() on a single page.
+width_table_data |>
+  gt(groupname_col = "theta_label") |>
+  tab_header(
+    title = "Average Width of 95% Binomial Confidence Intervals",
+    subtitle = "Based on 10,000 simulated datasets per condition"
+  ) |>
+  cols_label(
+    sample_size = "Sample Size (n)"
+  ) |>
+  tab_spanner(
+    label = "Confidence Interval Method",
+    columns = c(Asymptotic, Wilson, Exact)
+  ) |>
+  fmt_integer(columns = sample_size) |>
+  fmt_number(columns = c(Asymptotic, Wilson, Exact), decimals = 3) |>
+  cols_align(align = "center", columns = everything()) |>
+  tab_source_note(
+    source_note = paste(
+      "Width equals Upper 95% CI minus Lower 95% CI",
+      "averaged over 10,000 runs."
+    )
+  ) |>
+  tab_options(
+    latex.use_longtable = FALSE,
+    latex.tbl.pos = "H"
+  )
+```
+
+## Performance Plots
+
+```{r plot-coverage, fig.cap="Empirical coverage probability of the Asymptotic, Wilson, and Exact 95% confidence intervals across sample sizes and true mortality proportions. The dashed horizontal line indicates the nominal 0.95 coverage target."}
+# Plot coverage probability versus sample size, faceted by true proportion,
+# with a dashed horizontal reference line at the nominal 0.95 level.
+ggplot(
+  sim_results,
+  aes(x = sample_size, y = coverage, color = method, shape = method)
+) +
+  geom_hline(
+    yintercept = 0.95,
+    linetype = "dashed",
+    color = "gray30",
+    linewidth = 0.6
+  ) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.6) +
+  facet_wrap(~theta_label) +
+  scale_x_continuous(breaks = c(10, 20, 40, 100)) +
+  scale_y_continuous(limits = c(0.35, 1.00)) +
+  scale_color_brewer(palette = "Dark2") +
+  labs(
+    title = "Empirical Coverage Probability by Sample Size and True Proportion",
+    subtitle = paste(
+      "10,000 Monte Carlo replicates per condition;",
+      "dashed line at 0.95"
+    ),
+    x = "Sample Size (n)",
+    y = "Empirical Coverage Probability",
+    color = "CI Method",
+    shape = "CI Method"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r plot-width, fig.cap="Average width of the Asymptotic, Wilson, and Exact 95% confidence intervals across sample sizes and true mortality proportions."}
+# Plot average interval width versus sample size, faceted by true proportion.
+ggplot(
+  sim_results,
+  aes(x = sample_size, y = avg_width, color = method, shape = method)
+) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.6) +
+  facet_wrap(~theta_label) +
+  scale_x_continuous(breaks = c(10, 20, 40, 100)) +
+  scale_color_brewer(palette = "Dark2") +
+  labs(
+    title = paste(
+      "Average 95% Confidence Interval Width by Sample Size",
+      "and True Proportion"
+    ),
+    subtitle = "10,000 Monte Carlo replicates per condition",
+    x = "Sample Size (n)",
+    y = "Average CI Width",
+    color = "CI Method",
+    shape = "CI Method"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+```
+
+# Part 2: Selection of Interval Estimation Method
+
+I select the **Wilson** interval because it maintains empirical coverage
+probabilities close to the nominal $0.95$ level across all tested sample sizes
+and mortality proportions, whereas the Asymptotic interval suffers severe
+undercoverage at smaller sample sizes and lower proportions (as low as
+`r sprintf("%.3f", asymp_min_cov)` at $n = 10, \theta = 0.05$). Although the
+Exact interval guarantees at least $0.95$ coverage, it is overly conservative
+and consistently produces wider confidence intervals than the Wilson interval
+across every condition.
+
+# Part 3: Rare Disease Mortality Data Analysis
+
+```{r load-clean-data}
+# Read the sample dataset using a relative path and convert -999 to NA so all
+# missing values are handled consistently during filtering and auditing.
+mortality_raw <- readr::read_csv(
+  file = "mortality_data.csv",
+  na = c("", "NA", "-999"),
+  show_col_types = FALSE
+)
+
+# Audit data quality: verify unique patient IDs, valid domain values, and
+# record exact missingness counts and IDs for transparent reporting.
+n_total <- nrow(mortality_raw)
+n_unique_ids <- dplyr::n_distinct(mortality_raw$id)
+n_invalid_death <- sum(!(mortality_raw$death %in% c(0, 1, NA)))
+n_invalid_sex <- sum(!(mortality_raw$sex %in% c("M", "F", NA)))
+stopifnot(
+  n_unique_ids == n_total,
+  n_invalid_death == 0L,
+  n_invalid_sex == 0L
+)
+
+n_missing_death <- sum(is.na(mortality_raw$death))
+n_missing_sex <- sum(is.na(mortality_raw$sex))
+missing_death_ids <- mortality_raw |>
+  filter(is.na(death)) |>
+  pull(id) |>
+  paste(collapse = ", ")
+missing_sex_ids <- mortality_raw |>
+  filter(is.na(sex)) |>
+  pull(id) |>
+  paste(collapse = ", ")
+
+# Ensure death is integer (0/1) and sex is standardized for downstream grouping.
+mortality_clean <- mortality_raw |>
+  mutate(
+    death = as.integer(death),
+    sex = factor(sex, levels = c("F", "M"), labels = c("Female", "Male"))
+  )
+
+# Retain only records with non-missing death for the full-sample estimate, and
+# records with non-missing death and sex for sex-stratified estimates.
+full_sample_data <- mortality_clean |>
+  filter(!is.na(death))
+
+sex_stratified_data <- mortality_clean |>
+  filter(!is.na(death), !is.na(sex))
+
+n_full <- nrow(full_sample_data)
+n_female <- sum(sex_stratified_data$sex == "Female")
+n_male <- sum(sex_stratified_data$sex == "Male")
+```
+
+The dataset contains `r n_total` patient records with `r n_unique_ids` unique
+patient IDs and no invalid out-of-range codes once `-999` is recoded as missing
+(`NA`). Data review identified `r n_missing_death` record missing `death`
+(`id` = `r missing_death_ids`, `sex` = `F`) and `r n_missing_sex` records missing
+`sex` (`id` = `r missing_sex_ids`, both with `death` = `0`). Following pairwise
+exclusion of records missing any variable required for a given estimate, the
+full-sample mortality estimate uses $N = `r n_full`$ patients (excluding
+`id` = `r missing_death_ids` only), whereas the sex-stratified estimates use
+$N = `r n_female`$ Female patients and $N = `r n_male`$ Male patients
+(excluding `id` = `r missing_death_ids` and `id` = `r missing_sex_ids`).
+
+```{r compute-mortality-cis}
+# Compute the Wilson 95% CI for any filtered subset of mortality_clean and
+# return a single formatted summary row with the required column names.
+compute_wilson_summary <- function(df, group_label) {
+  n_patients <- nrow(df)
+  n_deaths <- sum(df$death)
+  wilson_ci <- Hmisc::binconf(
+    x = n_deaths,
+    n = n_patients,
+    alpha = 0.05,
+    method = "wilson"
+  )
+
+  tibble::tibble(
+    Group = group_label,
+    N = n_patients,
+    Deaths = n_deaths,
+    Proportion = wilson_ci[1, "PointEst"],
+    `Lower 95% CI` = wilson_ci[1, "Lower"],
+    `Upper 95% CI` = wilson_ci[1, "Upper"]
+  )
+}
+
+# Combine full-sample and sex-stratified Wilson 95% CI estimates into one table.
+mortality_summary <- bind_rows(
+  compute_wilson_summary(full_sample_data, "Full Sample"),
+  compute_wilson_summary(
+    filter(sex_stratified_data, sex == "Female"),
+    "Female"
+  ),
+  compute_wilson_summary(
+    filter(sex_stratified_data, sex == "Male"),
+    "Male"
+  )
+)
+```
+
+```{r table-mortality}
+# Present the Part 3 mortality proportions and Wilson 95% CIs in a single
+# formatted gt() table with the exact requested column names.
+mortality_summary |>
+  gt() |>
+  tab_header(
+    title = "Rare Disease Mortality Proportions with 95% Wilson CIs",
+    subtitle = paste(
+      "Full sample and sex-stratified estimates",
+      "from mortality_data.csv"
+    )
+  ) |>
+  fmt_integer(columns = c(N, Deaths)) |>
+  fmt_number(
+    columns = c(Proportion, `Lower 95% CI`, `Upper 95% CI`),
+    decimals = 3
+  ) |>
+  cols_align(align = "left", columns = Group) |>
+  cols_align(
+    align = "center",
+    columns = c(N, Deaths, Proportion, `Lower 95% CI`, `Upper 95% CI`)
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Records missing death (id = 27) are excluded from all estimates;",
+      "records missing sex (id = 14, 41) are excluded from sex-group estimates."
+    )
+  ) |>
+  tab_options(
+    latex.use_longtable = FALSE,
+    latex.tbl.pos = "H"
+  )
+```
